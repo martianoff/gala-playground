@@ -21,7 +21,10 @@ embed val exampleFiles EmbeddedFS = "examples/*/main.gala"
 
 // --- Types ---
 
-struct RunResult(Output string, Error string, Time string)
+// Stage names the step an Error came from: "build" (anything before the
+// program starts) or "run" (the program itself failed). The UI uses it to
+// tell compile errors from runtime errors.
+struct RunResult(Output string, Error string, Time string, Stage string)
 
 // --- Example names ---
 
@@ -89,7 +92,7 @@ func handleRun(galaBin string, wsDir string, mu *sync.Mutex, req Request) Respon
 
     if result.Error != "" {
         val errJson = jsonEscape(result.Error)
-        return JsonResponse(s"{\"error\": \"$errJson\", \"time\": \"${result.Time}\"}")
+        return JsonResponse(s"{\"error\": \"$errJson\", \"stage\": \"${result.Stage}\", \"time\": \"${result.Time}\"}")
     }
 
     val outJson = jsonEscape(result.Output)
@@ -123,7 +126,7 @@ func getExamplesJSON() string {
 
 func runGalaCode(galaBin string, wsDir string, mu *sync.Mutex, code string) RunResult {
     if code.ByteSize() > 50000 {
-        return RunResult(Output = "", Error = "Code too large (max 50KB)", Time = "")
+        return RunResult(Output = "", Error = "Code too large (max 50KB)", Time = "", Stage = "build")
     }
 
     // Serialize access to the workspace
@@ -133,7 +136,7 @@ func runGalaCode(galaBin string, wsDir string, mu *sync.Mutex, code string) RunR
     val writeErr = os.WriteFile(filepath.Join(wsDir, "main.gala"), ToBytes(code), 0644)
     if writeErr != nil {
         mu.Unlock()
-        return RunResult(Output = "", Error = "Failed to write source file", Time = "")
+        return RunResult(Output = "", Error = "Failed to write source file", Time = "", Stage = "build")
     }
 
     // Build and run
@@ -158,9 +161,9 @@ func buildAndRun(galaBin string, wsDir string) RunResult {
         val elapsed = time.Since(start)
         val timeStr = f"${elapsed.Seconds()}%.3fs"
         if ctx.Err() == context.DeadlineExceeded {
-            return RunResult(Output = "", Error = "Build timed out (30s limit)", Time = timeStr)
+            return RunResult(Output = "", Error = "Build timed out (30s limit)", Time = timeStr, Stage = "build")
         }
-        return RunResult(Output = "", Error = string(buildOut), Time = timeStr)
+        return RunResult(Output = "", Error = string(buildOut), Time = timeStr, Stage = "build")
     }
 
     // Step 2: execute the binary
@@ -174,12 +177,12 @@ func buildAndRun(galaBin string, wsDir string) RunResult {
 
     if runErr != nil {
         if ctx.Err() == context.DeadlineExceeded {
-            return RunResult(Output = "", Error = "Execution timed out (30s limit)", Time = timeStr)
+            return RunResult(Output = "", Error = "Execution timed out (30s limit)", Time = timeStr, Stage = "run")
         }
-        return RunResult(Output = "", Error = string(runOut), Time = timeStr)
+        return RunResult(Output = "", Error = string(runOut), Time = timeStr, Stage = "run")
     }
 
-    return RunResult(Output = string(runOut), Error = "", Time = timeStr)
+    return RunResult(Output = string(runOut), Error = "", Time = timeStr, Stage = "run")
 }
 
 // --- GALA binary discovery ---
