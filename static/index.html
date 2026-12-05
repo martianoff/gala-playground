@@ -4,6 +4,22 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>GALA Playground</title>
+    <!-- Google Analytics 4 (same property as gala.fyi, linked across both domains) -->
+    <script async src="https://www.googletagmanager.com/gtag/js?id=G-T1Z3YLCCD9"></script>
+    <script>
+        window.dataLayer = window.dataLayer || [];
+        function gtag(){dataLayer.push(arguments);}
+        gtag('js', new Date());
+        // Report the page without the ?code= / #code= payload: it is the visitor's
+        // source code and would make every shared link a separate page in reports.
+        const gaUrl = new URL(window.location.href);
+        gaUrl.searchParams.delete('code');
+        gaUrl.hash = '';
+        gtag('config', 'G-T1Z3YLCCD9', {
+            page_location: gaUrl.href,
+            linker: { domains: ['gala.fyi', 'gala-playground.fly.dev'] },
+        });
+    </script>
     <style>
         :root {
             --bg: #0d1117;
@@ -364,7 +380,7 @@
 
     <div class="toolbar">
         <div class="toolbar-left">
-            <select id="examples" onchange="loadExample(this.value)">
+            <select id="examples" onchange="selectExample(this.value)">
                 <option value="">-- Select Example --</option>
             </select>
         </div>
@@ -422,6 +438,21 @@
         const examplesSelect = document.getElementById('examples');
 
         let examples = [];
+
+        // Analytics: where the editor's code came from ('default', 'url',
+        // 'example' or 'edited') and the example it started from, if any.
+        let codeSource = 'default';
+        let exampleName = '';
+
+        function track(event, params) {
+            // gtag is undefined when a blocker strips it; the page must work regardless.
+            if (typeof gtag !== 'function') return;
+            const clean = {};
+            for (const [k, v] of Object.entries(params || {})) {
+                if (v !== '' && v !== undefined) clean[k] = String(v).slice(0, 100);
+            }
+            gtag('event', event, clean);
+        }
 
         // Load examples
         async function loadExamples() {
@@ -492,7 +523,16 @@
                 editor.value = ex.code;
                 updateLineNumbers();
                 updateCharCount();
+                codeSource = 'example';
+                exampleName = ex.name;
             }
+        }
+
+        // User picked an example from the dropdown.
+        function selectExample(idx) {
+            if (idx === '') return;   // the "-- Select Example --" placeholder
+            loadExample(idx);
+            track('playground_example_select', { example_name: exampleName });
         }
 
         let lineCount = 0;
@@ -537,6 +577,8 @@
         editor.addEventListener('input', () => {
             updateLineNumbers();
             updateCharCount();
+            // Deep-linked code stays 'url' so those visits remain attributable.
+            if (codeSource !== 'url') codeSource = 'edited';
         });
 
         editor.addEventListener('scroll', syncScroll);
@@ -555,6 +597,7 @@
             execTime.textContent = '';
             outputMeta.style.display = 'none';
 
+            let runResult = 'network_error';
             try {
                 const resp = await fetch('/api/run', {
                     method: 'POST',
@@ -562,6 +605,10 @@
                     body: JSON.stringify({ code }),
                 });
                 const result = await resp.json();
+                // /api/run answers {output, time} on success and {error, stage, time}
+                // on failure; stage is "run" when the program itself failed.
+                runResult = !result.error ? 'success'
+                    : result.stage === 'run' ? 'runtime_error' : 'compile_error';
 
                 if (result.error) {
                     output.className = 'output-error';
@@ -584,6 +631,7 @@
                 output.className = 'output-error';
                 output.textContent = 'Failed to connect to server: ' + e.message;
             } finally {
+                track('playground_run', { code_source: codeSource, example_name: exampleName, run_result: runResult });
                 runBtn.classList.remove('running');
                 runIcon.innerHTML = '&#9654;';
                 runText.textContent = 'Run';
@@ -599,11 +647,13 @@
             const orig = btn.textContent.trim();
             try {
                 await navigator.clipboard.writeText(url);
+                track('playground_share', { method: 'clipboard' });
                 btn.textContent = 'Link copied!';
                 setTimeout(() => { btn.textContent = orig; }, 1500);
             } catch (e) {
                 // Clipboard blocked (permissions, insecure context) — show the URL for manual copy.
                 prompt('Copy this shareable link:', url);
+                track('playground_share', { method: 'prompt' });
             }
         }
 
@@ -648,7 +698,8 @@
 
         // Init
         updateLineNumbers();
-        loadFromURL();        // populates editor if ?code=/#code= is present
+        if (loadFromURL()) codeSource = 'url';   // populates editor if ?code=/#code= is present
+        track('playground_landing', { code_source: codeSource });
         loadExamples();       // skips Hello auto-load if editor already has URL-loaded code
         loadVersion();
     </script>
