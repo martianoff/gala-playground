@@ -173,7 +173,10 @@ func buildAndRun(galaBin string, wsDir string) RunResult {
         if ctx.Err() == context.DeadlineExceeded {
             return RunFailed(At = BuildStage(), Error = "Build timed out (30s limit)", Time = timeStr)
         }
-        return RunFailed(At = BuildStage(), Error = ToString(buildOut), Time = timeStr)
+        // Same rule as the run step: a build that dies without output (killed,
+        // OOM) still reports why, so the error is never empty.
+        val out = ToString(buildOut)
+        return RunFailed(At = BuildStage(), Error = if (out == "") buildErr.Error() else out, Time = timeStr)
     }
 
     // Step 2: execute the binary
