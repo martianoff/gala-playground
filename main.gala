@@ -21,10 +21,24 @@ embed val exampleFiles EmbeddedFS = "examples/*/main.gala"
 
 // --- Types ---
 
-// Stage names the step an Error came from: "build" (anything before the
-// program starts) or "run" (the program itself failed). The UI uses it to
-// tell compile errors from runtime errors.
-struct RunResult(Output string, Error string, Time string, Stage string)
+// Stage is the step a failed run stopped in. The UI uses it to tell compile
+// errors from runtime errors.
+sealed type Stage {
+    case BuildStage()   // anything before the program starts
+    case RunStage()     // the program itself failed
+}
+
+// WireName is the stage as /api/run reports it in the "stage" field.
+func (s Stage) WireName() string = s match {
+    case BuildStage() => "build"
+    case RunStage() => "run"
+}
+
+// RunResult is the outcome of one /api/run request.
+sealed type RunResult {
+    case RunOk(Output string, Time string)
+    case RunFailed(At Stage, Error string, Time string)
+}
 
 // --- Example names ---
 
@@ -87,16 +101,12 @@ func handleRun(galaBin string, wsDir string, mu *sync.Mutex, req Request) Respon
         return JsonResponse(s"{\"error\": \"Invalid request\"}")
     }
 
-    val code = parsed["code"]
-    val result = runGalaCode(galaBin, wsDir, mu, code)
-
-    if result.Error != "" {
-        val errJson = jsonEscape(result.Error)
-        return JsonResponse(s"{\"error\": \"$errJson\", \"stage\": \"${result.Stage}\", \"time\": \"${result.Time}\"}")
+    runGalaCode(galaBin, wsDir, mu, parsed["code"]) match {
+        case RunOk(out, t) =>
+            JsonResponse(s"{\"output\": \"${jsonEscape(out)}\", \"time\": \"$t\"}")
+        case RunFailed(stage, msg, t) =>
+            JsonResponse(s"{\"error\": \"${jsonEscape(msg)}\", \"stage\": \"${stage.WireName()}\", \"time\": \"$t\"}")
     }
-
-    val outJson = jsonEscape(result.Output)
-    return JsonResponse(s"{\"output\": \"$outJson\", \"time\": \"${result.Time}\"}")
 }
 
 func handleExamples(req Request) Response = JsonResponse(getExamplesJSON())
@@ -126,7 +136,7 @@ func getExamplesJSON() string {
 
 func runGalaCode(galaBin string, wsDir string, mu *sync.Mutex, code string) RunResult {
     if code.ByteSize() > 50000 {
-        return RunResult(Output = "", Error = "Code too large (max 50KB)", Time = "", Stage = "build")
+        return RunFailed(At = BuildStage(), Error = "Code too large (max 50KB)", Time = "")
     }
 
     // Serialize access to the workspace
@@ -136,13 +146,13 @@ func runGalaCode(galaBin string, wsDir string, mu *sync.Mutex, code string) RunR
     val writeErr = os.WriteFile(filepath.Join(wsDir, "main.gala"), ToBytes(code), 0644)
     if writeErr != nil {
         mu.Unlock()
-        return RunResult(Output = "", Error = "Failed to write source file", Time = "", Stage = "build")
+        return RunFailed(At = BuildStage(), Error = "Failed to write source file", Time = "")
     }
 
     // Build and run
     val result = buildAndRun(galaBin, wsDir)
     mu.Unlock()
-    return result
+    result
 }
 
 func buildAndRun(galaBin string, wsDir string) RunResult {
@@ -161,9 +171,12 @@ func buildAndRun(galaBin string, wsDir string) RunResult {
         val elapsed = time.Since(start)
         val timeStr = f"${elapsed.Seconds()}%.3fs"
         if ctx.Err() == context.DeadlineExceeded {
-            return RunResult(Output = "", Error = "Build timed out (30s limit)", Time = timeStr, Stage = "build")
+            return RunFailed(At = BuildStage(), Error = "Build timed out (30s limit)", Time = timeStr)
         }
-        return RunResult(Output = "", Error = string(buildOut), Time = timeStr, Stage = "build")
+        // Same rule as the run step: a build that dies without output (killed,
+        // OOM) still reports why, so the error is never empty.
+        val out = ToString(buildOut)
+        return RunFailed(At = BuildStage(), Error = if (out == "") buildErr.Error() else out, Time = timeStr)
     }
 
     // Step 2: execute the binary
@@ -177,12 +190,15 @@ func buildAndRun(galaBin string, wsDir string) RunResult {
 
     if runErr != nil {
         if ctx.Err() == context.DeadlineExceeded {
-            return RunResult(Output = "", Error = "Execution timed out (30s limit)", Time = timeStr, Stage = "run")
+            return RunFailed(At = RunStage(), Error = "Execution timed out (30s limit)", Time = timeStr)
         }
-        return RunResult(Output = "", Error = string(runOut), Time = timeStr, Stage = "run")
+        // A program that exits non-zero without printing still failed: report the
+        // exit status so the error is never empty.
+        val out = ToString(runOut)
+        return RunFailed(At = RunStage(), Error = if (out == "") runErr.Error() else out, Time = timeStr)
     }
 
-    return RunResult(Output = string(runOut), Error = "", Time = timeStr, Stage = "run")
+    RunOk(Output = ToString(runOut), Time = timeStr)
 }
 
 // --- GALA binary discovery ---
