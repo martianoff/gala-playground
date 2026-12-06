@@ -439,10 +439,21 @@
 
         let examples = [];
 
-        // Analytics: where the editor's code came from ('default', 'url',
-        // 'example' or 'edited') and the example it started from, if any.
+        // Analytics: where the editor's code came from ('default' for the Hello
+        // auto-load or an empty editor, 'url' for a shared link, 'example' for a
+        // dropdown pick), the picked example's name, and whether it was edited since.
         let codeSource = 'default';
         let exampleName = '';
+        let codeEdited = false;
+
+        function setEditorCode(code, source, name = '') {
+            editor.value = code;
+            updateLineNumbers();
+            updateCharCount();
+            codeSource = source;
+            exampleName = name;
+            codeEdited = false;
+        }
 
         function track(event, params) {
             // gtag is undefined when a blocker strips it; the page must work regardless.
@@ -470,7 +481,7 @@
                     const helloIdx = examples.findIndex(e => e.name.toLowerCase().includes('hello'));
                     if (helloIdx >= 0) {
                         examplesSelect.value = helloIdx;
-                        loadExample(helloIdx);
+                        setEditorCode(examples[helloIdx].code, 'default');
                     }
                 }
             } catch (e) {
@@ -506,9 +517,7 @@
             }
             if (!encoded) return false;
             try {
-                editor.value = base64UrlDecode(encoded);
-                updateLineNumbers();
-                updateCharCount();
+                setEditorCode(base64UrlDecode(encoded), 'url');
                 return true;
             } catch (e) {
                 console.error('Failed to decode ?code= from URL:', e);
@@ -516,23 +525,12 @@
             }
         }
 
-        function loadExample(idx) {
-            if (idx === '' || idx === null) return;
-            const ex = examples[parseInt(idx)];
-            if (ex) {
-                editor.value = ex.code;
-                updateLineNumbers();
-                updateCharCount();
-                codeSource = 'example';
-                exampleName = ex.name;
-            }
-        }
-
-        // User picked an example from the dropdown.
+        // User picked an example from the dropdown ('' is the "-- Select Example --" placeholder).
         function selectExample(idx) {
-            if (idx === '') return;   // the "-- Select Example --" placeholder
-            loadExample(idx);
-            track('playground_example_select', { example_name: exampleName });
+            const ex = idx === '' ? undefined : examples[parseInt(idx)];
+            if (!ex) return;
+            setEditorCode(ex.code, 'example', ex.name);
+            track('playground_example_select', { example_name: ex.name });
         }
 
         let lineCount = 0;
@@ -577,8 +575,7 @@
         editor.addEventListener('input', () => {
             updateLineNumbers();
             updateCharCount();
-            // Deep-linked code stays 'url' so those visits remain attributable.
-            if (codeSource !== 'url') codeSource = 'edited';
+            codeEdited = true;
         });
 
         editor.addEventListener('scroll', syncScroll);
@@ -606,11 +603,12 @@
                 });
                 const result = await resp.json();
                 // /api/run answers {output, time} on success and {error, stage, time}
-                // on failure; stage is "run" when the program itself failed.
-                runResult = !result.error ? 'success'
-                    : result.stage === 'run' ? 'runtime_error' : 'compile_error';
+                // on failure; stage is "build" (before the program starts) or "run".
+                runResult = result.stage === 'run' ? 'runtime_error'
+                    : result.stage === 'build' ? 'compile_error'
+                    : 'error' in result ? 'request_error' : 'success';
 
-                if (result.error) {
+                if ('error' in result) {
                     output.className = 'output-error';
                     // Clean up error messages
                     let errText = result.error;
@@ -631,7 +629,9 @@
                 output.className = 'output-error';
                 output.textContent = 'Failed to connect to server: ' + e.message;
             } finally {
-                track('playground_run', { code_source: codeSource, example_name: exampleName, run_result: runResult });
+                track('playground_run', {
+                    code_source: codeSource, example_name: exampleName, edited: codeEdited, run_result: runResult,
+                });
                 runBtn.classList.remove('running');
                 runIcon.innerHTML = '&#9654;';
                 runText.textContent = 'Run';
@@ -645,16 +645,17 @@
             const url = window.location.origin + window.location.pathname + '?code=' + base64UrlEncode(code);
             const btn = document.querySelector('.btn[onclick="shareCode()"]');
             const orig = btn.textContent.trim();
+            let method = 'clipboard';
             try {
                 await navigator.clipboard.writeText(url);
-                track('playground_share', { method: 'clipboard' });
                 btn.textContent = 'Link copied!';
                 setTimeout(() => { btn.textContent = orig; }, 1500);
             } catch (e) {
                 // Clipboard blocked (permissions, insecure context) — show the URL for manual copy.
+                method = 'prompt';
                 prompt('Copy this shareable link:', url);
-                track('playground_share', { method: 'prompt' });
             }
+            track('playground_share', { method });
         }
 
         // Resizable divider
@@ -698,7 +699,7 @@
 
         // Init
         updateLineNumbers();
-        if (loadFromURL()) codeSource = 'url';   // populates editor if ?code=/#code= is present
+        loadFromURL();        // populates editor if ?code=/#code= is present
         track('playground_landing', { code_source: codeSource });
         loadExamples();       // skips Hello auto-load if editor already has URL-loaded code
         loadVersion();
