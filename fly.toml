@@ -1,6 +1,6 @@
-# fly.toml app configuration file generated for gala-playground on 2026-03-07T08:57:27Z
+# fly.toml app configuration file generated for gala-playground on 2026-12-02T05:42:02Z
 #
-# See https://fly.io/docs/reference/configuration/ for information about how to use this file.
+# See https://docs.fly.io/reference/configuration for information about how to use this file.
 #
 
 app = 'gala-playground'
@@ -15,10 +15,11 @@ primary_region = 'lax'
 [http_service]
   internal_port = 3000
   force_https = true
-  auto_stop_machines = 'stop'
+  auto_stop_machines = true
   auto_start_machines = true
   min_machines_running = 1
   processes = ['app']
+  checks = [{ grace_period = '1m30s', interval = '15s', method = 'GET', path = '/health', timeout = '10s' }]
 
 [[vm]]
   memory = '4gb'
@@ -26,12 +27,10 @@ primary_region = 'lax'
   cpus = 2
   memory_mb = 4096
 
-  # The server runs a stdlib warm-up (~40s) before it binds :3000. Give Fly a
-  # generous grace period so the deploy smoke-check and auto-start routing wait
-  # for warm-up instead of cordoning the machine / returning 000 on cold start.
-  [[http_service.checks]]
-    grace_period = "90s"
-    interval = "15s"
-    timeout = "10s"
-    method = "GET"
-    path = "/health"
+[[vm]]
+  memory = '4gb'
+  cpu_kind = 'performance'
+  cpus = 1
+  memory_mb = 4096
+  processes = ['app']
+  size = 'performance-1x'
